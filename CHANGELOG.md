@@ -5,6 +5,17 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section whose
 heading matches the tag as the GitHub Release notes.
 
+## [0.4.0] - 2026-12-10
+
+### Added
+
+- Release manifest op `seed`: the fields of a `file` op, but the file is only downloaded when it
+  is missing. An existing file (a settings file the game rewrites, such as the graphics options)
+  is never overwritten, verified, repaired or deleted, and is not kept in `.launcher/state.json`;
+  an entry left by a `file` op of an earlier release is forgotten, so switching a file from
+  `file` to `seed` keeps the player's copy. A `seed` op must be alone on its path. Launchers
+  before 0.4.0 reject manifests with `seed`: servers should announce 0.4.0 or later first.
+
 ## [0.3.0] - 2026-11-10
 
 ### Added

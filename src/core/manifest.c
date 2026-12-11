@@ -244,7 +244,8 @@ static void sort_ops(release_manifest *m)
 }
 
 /* Across all ops, compared without ASCII case: a file op must be the first op on its path,
- * nothing may follow a patch on the same path, and no path may be a folder of another. With
+ * nothing may follow a patch on the same path, a seed op is alone on its path, and no path may
+ * be a folder of another. With
  * the ops sorted by path, equal paths are neighbours in manifest order and a folder sits right
  * before its contents, so one pass over neighbours finds every case. *bad gets the earliest
  * offending op. */
@@ -259,7 +260,9 @@ static manifest_error check_paths(release_manifest *m, int *bad)
         manifest_error found = MANIFEST_OK;
         const char *pp = manifest_str(m, m->ops[prev].path), *cp = manifest_str(m, m->ops[cur].path);
         if (manifest_path_eq(pp, cp)) {
-            if (m->ops[cur].kind == MANIFEST_OP_FILE || m->ops[prev].kind == MANIFEST_OP_PATCH) found = MANIFEST_ERR_ORDER;
+            if (m->ops[cur].kind == MANIFEST_OP_FILE || m->ops[prev].kind == MANIFEST_OP_PATCH ||
+                m->ops[cur].kind == MANIFEST_OP_SEED || m->ops[prev].kind == MANIFEST_OP_SEED)
+                found = MANIFEST_ERR_ORDER;
             at = cur;
         } else {
             if (is_folder_of(pp, cp)) found = MANIFEST_ERR_TREE;
@@ -274,7 +277,9 @@ static manifest_error check_paths(release_manifest *m, int *bad)
 /* Counts the op against the journal slots and the download total (which must not overflow). */
 static manifest_error check_totals(parser *p, const manifest_op *op)
 {
-    uint64_t add = op->kind == MANIFEST_OP_FILE ? op->target.size : op->kind == MANIFEST_OP_PATCH ? op->append.size : 0;
+    uint64_t add = op->kind == MANIFEST_OP_FILE || op->kind == MANIFEST_OP_SEED ? op->target.size
+                   : op->kind == MANIFEST_OP_PATCH                             ? op->append.size
+                                                                               : 0;
     if (op->kind == MANIFEST_OP_PATCH && ++p->patches > MANIFEST_PATCHES_MAX) return MANIFEST_ERR_LIMIT;
     if (add > UINT64_MAX - p->download) return MANIFEST_ERR_SIZE;
     p->download += add;
@@ -294,6 +299,7 @@ static manifest_error parse_op(parser *p, int op, const char *self_exe)
     if (json_string_eq(p->doc, kind, "file")) out->kind = MANIFEST_OP_FILE;
     else if (json_string_eq(p->doc, kind, "patch")) out->kind = MANIFEST_OP_PATCH;
     else if (json_string_eq(p->doc, kind, "line")) out->kind = MANIFEST_OP_LINE;
+    else if (json_string_eq(p->doc, kind, "seed")) out->kind = MANIFEST_OP_SEED;
     else return MANIFEST_ERR_OP;
     e = pool_string(p, json_get(p->doc, op, "path"), &out->path, 0);
     if (e) return e == MANIFEST_ERR_LIMIT ? e : MANIFEST_ERR_PATH;
@@ -301,7 +307,8 @@ static manifest_error parse_op(parser *p, int op, const char *self_exe)
         is_part_name(manifest_str(m, out->path)))
         return MANIFEST_ERR_PATH;
     switch (out->kind) {
-    case MANIFEST_OP_FILE: e = parse_file(p, op, out); break;
+    case MANIFEST_OP_FILE:
+    case MANIFEST_OP_SEED: e = parse_file(p, op, out); break;
     case MANIFEST_OP_PATCH: e = parse_patch(p, op, out); break;
     default: e = parse_line(p, op, out); break;
     }
@@ -359,7 +366,7 @@ const char *manifest_error_text(manifest_error error)
     case MANIFEST_ERR_SIZE: return "sizes do not add up";
     case MANIFEST_ERR_WRITE: return "invalid patch write";
     case MANIFEST_ERR_LINE: return "line op with a line break";
-    case MANIFEST_ERR_ORDER: return "ops on the same path in an order the journal cannot undo";
+    case MANIFEST_ERR_ORDER: return "ops on the same path in an order the journal cannot undo, or a seed op not alone";
     case MANIFEST_ERR_LIMIT: return "manifest too large";
     case MANIFEST_ERR_TREE: return "a path is used both as a file and as a folder";
     }

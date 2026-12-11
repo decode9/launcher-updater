@@ -70,7 +70,8 @@ from `launcher.json`.
      "writes": [{"offset": 123456, "data": "a1b2c3d4"}],
      "append": {"sha256": "…", "size": 2500000},
      "result_sha256": "…", "result_size": 1602500000},
-    {"op": "line", "path": "settings.ini", "prefix": "Server=", "line": "Server=play.example.com"}
+    {"op": "line", "path": "settings.ini", "prefix": "Server=", "line": "Server=play.example.com"},
+    {"op": "seed", "path": "options.csv", "sha256": "…", "size": 1238, "chunks": [{"sha256": "…", "size": 1238}]}
   ]
 }
 ```
@@ -94,6 +95,16 @@ from `launcher.json`.
   matches stay as they are. If no line matches, `line` + `\r\n` is appended, preceded by
   `\r\n` when the file is not empty and does not end in `\n`. `prefix` and `line` cannot
   contain CR or LF.
+- **`seed`** (0.4.0): the same fields as `file`, for a file the game itself rewrites (player
+  settings). If the path is missing it is downloaded exactly like a `file` op; if anything is
+  there, whatever its content, it is left as it is. A seeded file is never overwritten, verified,
+  repaired or deleted afterwards: the launcher does not keep it in its state (it forgets an
+  entry left by a `file` op of an earlier release, so a release that turns a delivered file into
+  a seed keeps the player's copy, and a later release that drops the path does not delete it).
+  A `seed` op must be the only op on its path. **Launchers before 0.4.0 reject the whole
+  manifest** (unknown op): the server should only publish a release with `seed` while it
+  announces a `launcher` of 0.4.0 or later, so old launchers update themselves first (step 2 of
+  the flow); an old launcher that cannot update fails the install without touching any file.
 - **Order**: ops apply in manifest order. A `patch` on a `path` requires that file at its base.
   A `file` op must be the first op on its path, a path has at most one `patch`, and nothing may
   follow the `patch` on the same path (the journal undoes exactly one patch per file); the
@@ -101,7 +112,7 @@ from `launcher.json`.
 - **Path set**: no path may also be a folder of another path (`a` with `a/b`, without ASCII
   case), and no path may end in `.part` (the launcher's download name for `<path>.part`).
 - **Limits**: at most 4096 ops and 1024 `patch` ops (one journal each); the sum of every `file`
-  `size` and every `patch` `append.size` must fit in 64 bits. A manifest over a limit is
+  and `seed` `size` and every `patch` `append.size` must fit in 64 bits. A manifest over a limit is
   rejected whole.
 - **Reserved paths**: besides the executable and `launcher.json`, `<exe>.new` (the self-update
   file), `launcher.log` and anything under `.launcher/` (the launcher's state folder) are

@@ -195,6 +195,38 @@ TEST(download_total_cannot_overflow)
 }
 
 /* The example release served by examples/dev-server stays valid. */
+/* seed (0.4.0): parsed like a file op, alone on its path, counted in the download total. */
+TEST(seed_is_a_file_alone_on_its_path)
+{
+    static const char seed[] = "{\"op\":\"seed\",\"path\":\"data/Option.csv\",\"sha256\":\"" H64
+                               "\",\"size\":3,\"chunks\":[{\"sha256\":\"" H64B "\",\"size\":3}]}";
+    char ops[1024];
+    CHECK(parse_ops(seed) == MANIFEST_OK);
+    CHECK_EQ_U64(m.ops[0].kind, MANIFEST_OP_SEED);
+    CHECK_EQ_U64(m.ops[0].target.size, 3);
+    CHECK_EQ_U64(m.ops[0].count, 1);
+    CHECK_EQ_U64(m.chunks[m.ops[0].first].sha256[0], 0x11);
+    CHECK(parse_ops("{\"op\":\"seed\",\"path\":\"a\",\"sha256\":\"" H64 "\",\"size\":3,\"chunks\":[]}") ==
+          MANIFEST_ERR_SIZE);
+    CHECK(parse_ops("{\"op\":\"seed\",\"path\":\"launcher.json\",\"sha256\":\"" H64 "\",\"size\":0,\"chunks\":[]}") ==
+          MANIFEST_ERR_PATH);
+    /* Any other op on the same path (any case), before or after it, rejects the manifest. */
+    snprintf(ops, sizeof ops, "%s,{\"op\":\"line\",\"path\":\"DATA/option.csv\",\"prefix\":\"a\",\"line\":\"b\"}", seed);
+    CHECK(parse_ops(ops) == MANIFEST_ERR_ORDER);
+    snprintf(ops, sizeof ops, "{\"op\":\"line\",\"path\":\"data/Option.csv\",\"prefix\":\"a\",\"line\":\"b\"},%s", seed);
+    CHECK(parse_ops(ops) == MANIFEST_ERR_ORDER);
+    snprintf(ops, sizeof ops, "%s,%s", seed, seed);
+    CHECK(parse_ops(ops) == MANIFEST_ERR_ORDER);
+    snprintf(ops, sizeof ops, "{\"op\":\"file\",\"path\":\"data/Option.csv\",\"sha256\":\"" H64
+                              "\",\"size\":0,\"chunks\":[]},%s", seed);
+    CHECK(parse_ops(ops) == MANIFEST_ERR_ORDER);
+    snprintf(ops, sizeof ops, "{\"op\":\"file\",\"path\":\"data/Option.csv/x\",\"sha256\":\"" H64
+                              "\",\"size\":0,\"chunks\":[]},%s", seed);
+    CHECK(parse_ops(ops) == MANIFEST_ERR_TREE);
+    CHECK(parse_ops("{\"op\":\"sow\",\"path\":\"a\",\"sha256\":\"" H64 "\",\"size\":0,\"chunks\":[]}") ==
+          MANIFEST_ERR_OP);
+}
+
 TEST(example_release_is_valid)
 {
     static char path[1024], buf[1 << 16];
@@ -222,6 +254,7 @@ int main(void)
     RUN(patches_fit_the_journals);
     RUN(full_manifest_of_distinct_paths);
     RUN(download_total_cannot_overflow);
+    RUN(seed_is_a_file_alone_on_its_path);
     RUN(example_release_is_valid);
     return test_report();
 }

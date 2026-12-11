@@ -876,6 +876,114 @@ TEST(orphan_delivered_then_edited_is_deleted)
     CHECK(state_count("\"data/") == 0 && state_count("cfg.ini") == 0);
 }
 
+/* Manifest: a/0 and data/opt.csv (big_a: 3500 bytes in 4 chunks) as a seed op, or as a file op
+ * when as_file (as a release before seed did). */
+static void make_seed(const char *version, int as_file)
+{
+    char b[65], c[4][65], op[1024];
+    int i;
+    hex(sha_big, b);
+    for (i = 0; i < 4; i++) hex(sha_c[i], c[i]);
+    snprintf(op, sizeof op, "{\"op\":\"%s\",\"path\":\"data/opt.csv\",\"sha256\":\"%s\",\"size\":3500,\"chunks\":["
+             "{\"sha256\":\"%s\",\"size\":1000},{\"sha256\":\"%s\",\"size\":1000},{\"sha256\":\"%s\",\"size\":1000},"
+             "{\"sha256\":\"%s\",\"size\":500}]}", as_file ? "file" : "seed", b, c[0], c[1], c[2], c[3]);
+    make_many(version, 'a', 1, op);
+}
+
+/* seed: created when missing, never overwritten (Play, repair, a new release), never recorded
+ * nor deleted when a later release drops it. */
+TEST(seed_creates_only_a_missing_file)
+{
+    const install_ctx repair = {&posix_fs, &mem_net, 0, 0, 0, "launcher.exe", 1};
+    fresh_root();
+    make_seed("r1", 0);
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    CHECK(file_has("data/opt.csv", big_a, sizeof big_a) && !exists("data/opt.csv.part"));
+    CHECK(state_count("opt.csv") == 0);
+    write_file("data/opt.csv", "ScreenHeight=1080\r\n", 19); /* the game saves the player's choice */
+    make_seed("r2", 0);
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    CHECK(install_run(&repair, &manifest, &result) == INSTALL_OK);
+    CHECK(file_has("data/opt.csv", (const uint8_t *)"ScreenHeight=1080\r\n", 19));
+    CHECK(state_count("opt.csv") == 0);
+    make_many("r3", 'a', 1, "");
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    CHECK(file_has("data/opt.csv", (const uint8_t *)"ScreenHeight=1080\r\n", 19));
+    /* Deleted by the player: the next release (or a repair) seeds it again. */
+    fresh_root();
+    make_seed("r1", 0);
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    {
+        char n[600];
+        native(n, "data/opt.csv");
+        unlink(n);
+    }
+    CHECK(install_run(&repair, &manifest, &result) == INSTALL_OK);
+    CHECK(file_has("data/opt.csv", big_a, sizeof big_a));
+}
+
+/* From a release that delivered the file with a `file` op to one that seeds it: the player's
+ * edit survives the switch, the entry is forgotten, and a later release dropping the path does
+ * not delete it (it is no longer the launcher's). */
+TEST(seed_takes_over_a_delivered_file)
+{
+    fresh_root();
+    make_seed("r1", 1);
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    CHECK(state_count("opt.csv") == 1);
+    write_file("data/opt.csv", "mine", 4);
+    make_seed("r2", 0);
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    CHECK(file_has("data/opt.csv", (const uint8_t *)"mine", 4));
+    CHECK(state_count("opt.csv") == 0);
+    /* Same size as the delivered file would have been deleted as an orphan if still owned. */
+    fresh_root();
+    make_seed("r1", 1);
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    make_seed("r2", 0);
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    make_many("r3", 'a', 1, "");
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    CHECK(file_has("data/opt.csv", big_a, sizeof big_a));
+}
+
+/* A seed download cut half way resumes from its .part; if a release drops the path first, the
+ * .part goes (it was recorded as pending), and a file that appears meanwhile is kept. */
+TEST(seed_download_resumes_and_is_cleaned)
+{
+    fresh_root();
+    make_seed("r1", 0);
+    fetches_left = 0;
+    CHECK(install_run(&ctx, &manifest, &result) != INSTALL_OK);
+    dead = 0;
+    fetches_left = -1;
+    CHECK(exists("data/opt.csv.part") && !exists("data/opt.csv"));
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    CHECK(file_has("data/opt.csv", big_a, sizeof big_a) && !exists("data/opt.csv.part"));
+    CHECK(state_count("opt.csv") == 0);
+
+    fresh_root();
+    make_seed("r1", 0);
+    fetches_left = 0;
+    CHECK(install_run(&ctx, &manifest, &result) != INSTALL_OK);
+    dead = 0;
+    fetches_left = -1;
+    make_many("r2", 'a', 1, "");
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    CHECK(!exists("data/opt.csv.part") && !exists("data/opt.csv"));
+
+    fresh_root();
+    make_seed("r1", 0);
+    fetches_left = 0;
+    CHECK(install_run(&ctx, &manifest, &result) != INSTALL_OK);
+    dead = 0;
+    fetches_left = -1;
+    write_file("data/opt.csv", "game", 4);
+    CHECK(install_run(&ctx, &manifest, &result) == INSTALL_OK);
+    CHECK(file_has("data/opt.csv", (const uint8_t *)"game", 4) && !exists("data/opt.csv.part"));
+    CHECK(state_count("opt.csv") == 0);
+}
+
 /* A state.json written before "owned" existed still loads; its orphans are only forgotten. */
 TEST(orphans_of_legacy_state_are_only_forgotten)
 {
@@ -987,6 +1095,9 @@ int main(void)
     RUN(orphan_folder_becomes_file);
     RUN(orphan_delivered_then_edited_is_deleted);
     RUN(orphans_of_legacy_state_are_only_forgotten);
+    RUN(seed_creates_only_a_missing_file);
+    RUN(seed_takes_over_a_delivered_file);
+    RUN(seed_download_resumes_and_is_cleaned);
     RUN(state_owned_round_trip);
     RUN(line_semantics);
     fresh_root();

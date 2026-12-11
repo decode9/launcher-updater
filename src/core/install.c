@@ -477,6 +477,9 @@ static install_error assemble(void *f, const release_manifest *m, const manifest
     return cx->fs->flush(f) ? INSTALL_OK : INSTALL_ERR_IO;
 }
 
+/* file: downloads through "<path>.part" and records the file as the launcher's (owned).
+ * seed: the same download, but the file is the player's from then on: its entry is forgotten,
+ * and if something created the file meanwhile, that one is kept and the download dropped. */
 static install_error download_file(const release_manifest *m, const manifest_op *op, const char *path)
 {
     char part[AUX_BYTES];
@@ -494,6 +497,17 @@ static install_error download_file(const release_manifest *m, const manifest_op 
     if (!mem_eq(digest, op->target.sha256, SHA256_BYTES)) {
         cx->fs->remove(cx->fs->user, part);
         return INSTALL_ERR_CORRUPT;
+    }
+    if (op->kind == MANIFEST_OP_SEED) {
+        install_probe_result now = cx->fs->probe(cx->fs->user, path);
+        if (now == INSTALL_PROBE_ERROR) return INSTALL_ERR_IO;
+        if (now == INSTALL_PROBE_EXISTS) {
+            if (!cx->fs->remove(cx->fs->user, part)) return INSTALL_ERR_IO;
+        } else if (!cx->fs->rename(cx->fs->user, part, path)) {
+            return INSTALL_ERR_IO;
+        }
+        state_forget(&state, path);
+        return save_state();
     }
     if (!cx->fs->rename(cx->fs->user, part, path)) return INSTALL_ERR_IO;
     if (!state_set_owned(&state, path, op->target.sha256, op->target.size, 1)) return INSTALL_ERR_STATE;
@@ -684,6 +698,44 @@ static uint64_t missing(uint64_t want, const char *partial)
     return want - have;
 }
 
+/* Bytes still to download for a file/seed op: whole chunks already in "<path>.part" are kept
+ * on resume. */
+static install_error to_download(const release_manifest *m, const manifest_op *op, const char *path, uint64_t *need)
+{
+    char tmp[AUX_BYTES];
+    uint64_t have = 0, kept = 0;
+    uint32_t i;
+    if (!join_suffix(tmp, path, ".part")) return INSTALL_ERR_IO;
+    path_size(tmp, &have);
+    for (i = 0; i < op->count && kept + m->chunks[op->first + i].size <= have; i++) kept += m->chunks[op->first + i].size;
+    *need += op->target.size - kept;
+    return INSTALL_OK;
+}
+
+/* A seed op: a file that is there, whatever its content, is the player's: never downloaded,
+ * and forgotten (an entry left by a `file` op of an earlier release would make a later release
+ * delete it), with the "<path>.part" of an unfinished seed download. A missing one is downloaded, recorded as pending first like a file op, so a later
+ * release that drops the path deletes an unfinished "<path>.part". */
+static install_error plan_seed(const release_manifest *m, uint32_t k, const char *path, uint64_t *need)
+{
+    const state_file *known;
+    char part[AUX_BYTES];
+    switch (cx->fs->probe(cx->fs->user, path)) {
+    case INSTALL_PROBE_EXISTS:
+        present[k] = 1;
+        known = state_find(&state, path);
+        if (known && state_is_pending(known)) { /* our unfinished download: no longer needed */
+            if (!join_suffix(part, path, ".part") || !cx->fs->remove(cx->fs->user, part)) return INSTALL_ERR_IO;
+        }
+        state_forget(&state, path);
+        return INSTALL_OK;
+    case INSTALL_PROBE_MISSING:
+        if (!state_set_pending(&state, path)) return INSTALL_ERR_STATE;
+        return to_download(m, &m->ops[k], path, need);
+    default: return INSTALL_ERR_IO;
+    }
+}
+
 static install_error plan(const release_manifest *m, uint64_t *need)
 {
     char tmp[AUX_BYTES];
@@ -695,7 +747,10 @@ static install_error plan(const release_manifest *m, uint64_t *need)
         const char *path = manifest_str(m, op->path);
         uint64_t size;
         present[k] = 0;
-        if (op->kind == MANIFEST_OP_FILE) {
+        if (op->kind == MANIFEST_OP_SEED) {
+            e = plan_seed(m, k, path, need);
+            if (e) return e;
+        } else if (op->kind == MANIFEST_OP_FILE) {
             if (path_size(path, &size) && size == op->target.size) {
                 if (!cx->force_verify && state_matches(&state, path, op->target.sha256, size)) {
                     present[k] = 1;
@@ -711,14 +766,8 @@ static install_error plan(const release_manifest *m, uint64_t *need)
                 /* Recorded before any byte lands in .part, so a later release that drops the
                  * path still finds (and deletes) an unfinished download. */
                 if (!state_set_pending(&state, path)) return INSTALL_ERR_STATE;
-                /* Only whole chunks in .part are kept on resume. */
-                uint64_t have = 0, kept = 0;
-                uint32_t i;
-                if (!join_suffix(tmp, path, ".part")) return INSTALL_ERR_IO;
-                path_size(tmp, &have);
-                for (i = 0; i < op->count && kept + m->chunks[op->first + i].size <= have; i++)
-                    kept += m->chunks[op->first + i].size;
-                *need += op->target.size - kept;
+                e = to_download(m, op, path, need);
+                if (e) return e;
             }
         } else if (op->kind == MANIFEST_OP_PATCH && op->append.size) {
             append_name(op->append.sha256, tmp);
@@ -820,7 +869,8 @@ static install_error run(const release_manifest *m)
         str_copy(res->path, sizeof res->path, path);
         if (cancelled()) return INSTALL_ERR_CANCELLED;
         switch (op->kind) {
-        case MANIFEST_OP_FILE: e = present[k] ? INSTALL_OK : download_file(m, op, path); break;
+        case MANIFEST_OP_FILE:
+        case MANIFEST_OP_SEED: e = present[k] ? INSTALL_OK : download_file(m, op, path); break;
         case MANIFEST_OP_PATCH: e = apply_patch(m, op, path); break;
         default: e = apply_line(m, op, path); break;
         }

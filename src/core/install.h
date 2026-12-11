@@ -26,7 +26,7 @@
  *      (someone else wrote it): that one is only forgotten. The state never outgrows a manifest.
  *   3. Plans: decides which `file` ops are already present (state entry with the same
  *      sha256 + size and the same size on disk, or else one full hash; always the full hash
- *      with ctx->force_verify) and how many bytes are
+ *      with ctx->force_verify), which `seed` paths exist at all, and how many bytes are
  *      missing; fails with INSTALL_ERR_SPACE before downloading if the disk is too full.
  *   4. Applies the ops in manifest order:
  *      file  -> downloads into "<path>.part" chunk by chunk, verifying each chunk's SHA-256
@@ -39,6 +39,9 @@
  *               so the next release can return to the base.
  *      line  -> lineop.h on the whole text (at most INSTALL_TEXT_MAX bytes), written to a
  *               temporary file and renamed over the target.
+ *      seed  -> only when the file is missing (decided in step 3): downloaded like a file op;
+ *               then (or when it was already there, whatever its content) its state entry is
+ *               forgotten, so it is never overwritten, verified, repaired or deleted.
  *   5. Records the release version in state.json.
  * Everything the engine keeps lives in .launcher/ (state.json, journals, temporary files)
  * except the "<path>.part" downloads, which sit next to their target so the rename is atomic.

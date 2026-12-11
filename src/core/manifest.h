@@ -13,15 +13,16 @@
  *    name for <path>);
  *  - one path is a folder of another ("a" and "a/b", without case): MANIFEST_ERR_TREE;
  *  - a hash is not 64 lowercase hex digits;
- *  - file: chunks do not add up to size, a chunk is empty or larger than 8 MiB, or a file of
- *    size 0 has chunks (a file with size 0 and no chunks is valid: an empty file);
+ *  - file/seed: chunks do not add up to size, a chunk is empty or larger than 8 MiB, or a file
+ *    of size 0 has chunks (a file with size 0 and no chunks is valid: an empty file);
  *  - patch: a write leaves the base, write data is not lowercase hex, or
  *    result_size != base_size + append.size ("append" may be absent: nothing appended);
  *  - line: prefix or line contains CR or LF;
  *  - order: a file op on a path that an earlier op already touched, more than one patch on a
- *    path, or any op on a path after its patch (the journal can only undo one patch per file);
- *  - more than MANIFEST_PATCHES_MAX patch ops (one journal each), or the file sizes plus patch
- *    append sizes (the most the install can download) overflow 64 bits.
+ *    path, or any op on a path after its patch (the journal can only undo one patch per file),
+ *    or a seed op sharing its path with any other op (a seeded file belongs to the player);
+ *  - more than MANIFEST_PATCHES_MAX patch ops (one journal each), or the file and seed sizes
+ *    plus patch append sizes (the most the install can download) overflow 64 bits.
  */
 #ifndef LAUNCHER_CORE_MANIFEST_H
 #define LAUNCHER_CORE_MANIFEST_H
@@ -44,7 +45,9 @@
 /* The launcher's own state folder (install.h), off limits for manifests. */
 #define MANIFEST_STATE_DIR ".launcher"
 
-typedef enum { MANIFEST_OP_FILE = 1, MANIFEST_OP_PATCH, MANIFEST_OP_LINE } manifest_op_kind;
+/* seed (0.4.0): like file, but only created when the path is missing; never overwritten, never
+ * recorded as the launcher's, so never deleted (a settings file the game rewrites). */
+typedef enum { MANIFEST_OP_FILE = 1, MANIFEST_OP_PATCH, MANIFEST_OP_LINE, MANIFEST_OP_SEED } manifest_op_kind;
 
 typedef struct {
     uint8_t sha256[SHA256_BYTES];
@@ -60,10 +63,10 @@ typedef struct {
 typedef struct {
     uint8_t kind;          /* manifest_op_kind */
     uint32_t path;         /* pool offset, NUL-terminated */
-    manifest_blob target;  /* file: the file; patch: the result */
+    manifest_blob target;  /* file/seed: the file; patch: the result */
     manifest_blob base;    /* patch */
     manifest_blob append;  /* patch (size 0: nothing to append) */
-    uint32_t first, count; /* file: chunks[first..]; patch: writes[first..] */
+    uint32_t first, count; /* file/seed: chunks[first..]; patch: writes[first..] */
     uint32_t prefix, line; /* line: pool offsets, NUL-terminated */
     uint32_t prefix_len, line_len;
 } manifest_op;
